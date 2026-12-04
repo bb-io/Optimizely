@@ -110,9 +110,6 @@ public class OptimizelyContentService
         };
     }
 
-    // Selected reference fields are followed on referenced entries too, so nested blocks (e.g. the tabs of a
-    // tabbed block) are exported when their field is selected as well. Each entry is visited once, which also
-    // guards against cycles such as a product referencing itself.
     public async Task<List<JObject>> GetReferenceContentsAsync(JObject content, IEnumerable<string>? referenceFields, string? locale = null, CancellationToken cancellationToken = default)
     {
         var fieldDiscoveryService = new OptimizelyFieldDiscoveryService();
@@ -166,8 +163,6 @@ public class OptimizelyContentService
             : referenceSourceContent;
     }
 
-    // Only reference fields of the main entry are carried over; fields selected for nested entries are
-    // resolved by GetReferenceContentsAsync.
     public async Task<IReadOnlyCollection<RoundtripReferenceField>> GetReferenceFieldPayloadsAsync(JObject content, IEnumerable<string>? referenceFields, CancellationToken cancellationToken = default)
     {
         var selectedFields = new OptimizelyFieldDiscoveryService().NormalizeReferenceFields(referenceFields);
@@ -184,9 +179,6 @@ public class OptimizelyContentService
             .ToArray();
     }
 
-    // Lists reference fields of the content and of the blocks in its content areas, so that fields of nested
-    // blocks (e.g. "contentTabs") can be selected too. Other references (images, links) are not expanded,
-    // as their fields (e.g. image renditions) are never containers of translatable blocks.
     public async Task<IReadOnlyCollection<string>> GetReferenceFieldPathsAsync(JObject content, CancellationToken cancellationToken = default)
     {
         var fieldDiscoveryService = new OptimizelyFieldDiscoveryService();
@@ -199,23 +191,27 @@ public class OptimizelyContentService
 
         foreach (var referenceId in referenceIds)
         {
-            try
+            if (await TryGetContentSkippingBrokenReferenceAsync(referenceId, cancellationToken) is { } referenceContent)
             {
-                var referenceContent = await _client.GetContentAsync(referenceId, null, cancellationToken);
                 fieldPaths.UnionWith(fieldDiscoveryService.GetReferenceFieldPaths(referenceContent));
-            }
-            catch (PluginApplicationException)
-            {
-                // A broken reference (e.g. deleted content) should not hide the remaining fields.
             }
         }
 
         return fieldPaths.OrderBy(path => path).ToArray();
     }
 
-    // Commerce auto-creates blank language branches for every catalog language, so required culture-specific
-    // properties (e.g. SKU, Thumbnail Image) are empty there and the API rejects any PATCH. Like the CMS
-    // "Translate" command, carry over source values for properties the target branch has never been given.
+    private async Task<JObject?> TryGetContentSkippingBrokenReferenceAsync(string referenceId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _client.GetContentAsync(referenceId, null, cancellationToken);
+        }
+        catch (PluginApplicationException)
+        {
+            return null;
+        }
+    }
+
     public void FillEmptyProperties(JObject patch, JObject sourceContent, JObject targetContent)
     {
         foreach (var property in sourceContent.Properties())
@@ -281,9 +277,6 @@ public class OptimizelyContentService
         return GetReferenceIds(content, referenceField).Any() ? fieldObject : null;
     }
 
-    // PATCH keeps values of properties the API never exposes (e.g. "Component Margins" on blocks), so it is preferred.
-    // It ignores minimal validation, though, so a branch that already lacks such a required value (one created
-    // through the API) can only be updated by replacing the whole version, built from the branch's current content.
     public async Task UpdateLanguageBranchAsync(string contentId, string locale, JObject patch, CancellationToken cancellationToken = default)
     {
         try
@@ -440,7 +433,6 @@ public class OptimizelyContentService
 
     private async Task<List<OptimizelyContentSummaryDto>[]> FetchChildrenAsync(IEnumerable<int> parentIds, SemaphoreSlim semaphore, CancellationToken cancellationToken)
     {
-        // Fetch each sibling branch in parallel while keeping the API fan-out bounded.
         var fetchTasks = parentIds.Select(async parentId =>
         {
             await semaphore.WaitAsync(cancellationToken);
