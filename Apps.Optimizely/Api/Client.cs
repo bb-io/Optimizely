@@ -78,9 +78,6 @@ public class Client : BlackBirdRestClient
                 return;
             }
 
-            // The API gives no way to tell which properties are shared across languages, and rejects them
-            // one at a time when a new language branch is created. They are inherited from the master
-            // language anyway, so drop the rejected property and retry.
             if (TryGetNonBranchSpecificProperty(response, body) is not { } rejectedProperty)
             {
                 throw ConfigureErrorException(response);
@@ -118,8 +115,6 @@ public class Client : BlackBirdRestClient
             : null;
     }
 
-    // Some content types have required properties that the API never exposes (e.g. "Component Margins" on blocks),
-    // so a new or blank language branch can't pass complete validation no matter what is sent.
     private static void AddMinimalValidationHeader(RestRequest request)
         => request.AddHeader("x-epi-validation-mode", "minimal");
 
@@ -158,6 +153,11 @@ public class Client : BlackBirdRestClient
     public override async Task<T> ExecuteWithErrorHandling<T>(RestRequest request)
     {
         var response = await ExecuteWithErrorHandling(request);
+        if (IsHtmlResponse(response))
+        {
+            throw new PluginApplicationException(DescribeHtmlResponse(request, response));
+        }
+
         var value = JsonConvert.DeserializeObject<T>(response.Content ?? string.Empty, JsonSettings);
         if (value is null)
         {
@@ -165,6 +165,24 @@ public class Client : BlackBirdRestClient
         }
 
         return value;
+    }
+
+    private static bool IsHtmlResponse(RestResponse response)
+        => response.ContentType?.Contains("html", StringComparison.OrdinalIgnoreCase) == true ||
+           response.Content?.TrimStart().StartsWith('<') == true;
+
+    private static string DescribeHtmlResponse(RestRequest request, RestResponse response)
+    {
+        var respondingPage = response.ResponseUri?.AbsolutePath;
+        var wasRedirected = respondingPage is not null &&
+                            !respondingPage.Equals(request.Resource, StringComparison.OrdinalIgnoreCase);
+
+        return wasRedirected
+            ? $"Optimizely redirected the request to {request.Resource} to the page {respondingPage} instead of returning JSON, " +
+              "so the API does not accept the access token of this connection. Make sure the API is enabled on the Optimizely site " +
+              "and registered with the OpenID Connect authentication scheme."
+            : $"Optimizely returned an HTML page instead of JSON for {request.Resource} (status {(int)response.StatusCode}). " +
+              "Make sure this API is enabled on the Optimizely instance and the base URL points to the site root.";
     }
 
     protected override Exception ConfigureErrorException(RestResponse response)
