@@ -45,6 +45,23 @@ public class ContentActions(InvocationContext invocationContext, IFileManagement
         });
     }
 
+    [Action("Analyze content structure", Description = "Find text and reference fields across multiple content items and report any gaps in coverage.")]
+    public async Task<AnalyzeContentStructureOutput> AnalyzeContentStructure([ActionParameter] AnalyzeContentStructureRequest input)
+    {
+        var report = await new ContentStructureService(Client.GetDiscoveryContentAsync).AnalyzeAsync(input);
+        foreach (var warning in report.Summary.Warnings)
+            InvocationContext.Logger?.LogWarning(warning, []);
+
+        var json = JsonConvert.SerializeObject(report, Formatting.Indented, new JsonSerializerSettings
+        {
+            ContractResolver = new Newtonsoft.Json.Serialization.CamelCasePropertyNamesContractResolver(),
+            NullValueHandling = NullValueHandling.Ignore
+        });
+        await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
+        report.Summary.DiscoveryReport = await fileManagementClient.UploadAsync(stream, MediaTypeNames.Application.Json, "optimizely-content-structure.json");
+        return report.Summary;
+    }
+
     [BlueprintActionDefinition(BlueprintAction.DownloadContent)]
     [Action("Download content", Description = "Download selected localizable Optimizely fields as a Blackbird interoperable HTML file.")]
     public async Task<DownloadContentOutput> DownloadContent([ActionParameter] DownloadContentRequest input)

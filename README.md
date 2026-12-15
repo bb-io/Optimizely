@@ -240,10 +240,25 @@ The app validates the connection by requesting an access token from `/api/episer
 
 ### Content
 
+- **Analyze content structure** accepts an array of **Content IDs** and returns field lists plus a JSON discovery report. Map the IDs from an earlier step or enter them manually. Use provider-qualified IDs such as `65__CatalogContent` for Commerce. The action reads content without changing it. Duplicate IDs are analyzed once.
 - **Search content** walks the content tree below the selected root content ID and filters the returned nodes in memory by GUID, content type, name, category, locale, publish window, and publication status. You can also cap the traversal with `Max depth` and `Max results`.
 - **Download content** downloads the selected content item from `/api/episerver/v3.0/contentmanagement/{contentId}` and converts the selected localizable fields into a Blackbird interoperable HTML file. You can also choose reference fields so the linked content entries are embedded into the exported file.
 - **Get content original JSON** outputs the original JSON of the selected content item from `/api/episerver/v3.0/contentmanagement/{contentId}` as a JSON file. When reference fields are selected, the linked content entries are resolved the same way as in **Download content** and included in the output JSON; selected reference fields that are empty or not present on the content item or its referenced entries are skipped.
 - **Upload content** accepts a translated `.html`, `.xlf`, or `.xliff` file and patches the selected language variant in Optimizely. Reference entries are updated after the main content item. If a reference update fails, the action returns a partial-failure result instead of throwing for the entire upload.
+
+#### Analyzing multiple content items
+
+**Reference discovery** defaults to **All content areas**. This follows nested content areas, including fields first encountered inside a block. **Selected fields** follows only the supplied **Reference fields** at each level. Include parent paths as well as child paths. **All references** also follows single references and reference lists, which may include assets, categories and other pages. **Excluded reference fields** and **Excluded providers** take precedence in every mode.
+
+**Maximum reference depth** defaults to 10 levels below each root. **Maximum referenced items** defaults to 500 distinct IDs attempted per root. Zero restricts traversal to the roots. A cycle or repeated link is recorded without consuming another slot. Shared items are fetched once per requested ID and locale. A reference can be reached from several roots, so the sum of per-root counts can exceed the distinct count.
+
+With **Locale** empty, each root uses its default language. If a reference is missing in the requested locale, the action tries its default version and flags any language mismatch. **Skip unavailable references** defaults to false. Enable it to report missing roots and references (HTTP 404 or 410) and continue. Authentication errors, HTML login responses, server failures and other API errors still fail the action.
+
+Use **Discovery complete** and **Incomplete root IDs** to route partial scans for review. Completeness covers the requested scope. Intentional exclusions are counted separately. Missing items, malformed links, language mismatches and links left unvisited because of limits mark the affected roots incomplete. The report includes scan settings, root coverage, item IDs and types, every encountered link with its status, and field counts with example owner IDs.
+
+**Localizable fields** includes empty text candidates. **Populated localizable fields** limits the list to paths with text. Review **Fields to review** for possible identifiers and settings. These classifications are inferred from the JSON and do not establish which fields Optimizely allows to vary by language. Root `name` is already exported by **Download content**. Selecting it explicitly would also export block names.
+
+**Reference fields** lists all detected paths, even empty or excluded ones. **Followed reference fields** lists paths with resolved links. Check the per-root links before reusing a combined list in **Download content**, which requires each selected reference field to have entries somewhere in that root's tree.
 
 ### Languages
 

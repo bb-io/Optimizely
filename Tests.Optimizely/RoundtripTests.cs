@@ -48,7 +48,20 @@ public class RoundtripTests
         Assert.AreEqual(2, document.ReferenceEntries.Count);
         Assert.IsTrue(document.ReferenceEntries.Any(entry => entry.ReferenceField == "globalNewsPageLink"));
         Assert.IsTrue(document.ReferenceEntries.Any(entry => entry.ReferenceField == "mainContentArea"));
-        Assert.IsTrue(document.ReferenceEntries.Any(entry => entry.Fields.Any(field => field.Path == "name" && field.Value == "How to buy")));
+        var reference = document.ReferenceEntries.Single(entry => entry.ContentId == "30");
+        Assert.AreEqual("How to buy", (string?)reference.OriginalJson["name"]);
+        Assert.IsFalse(reference.Fields.Any(field => field.Path == "name"));
+        Assert.IsTrue(reference.Fields.Any(field => field.Path == "teaserText.value" && field.Value == "Reference teaser"));
+    }
+
+    [TestMethod]
+    public void Html_roundtrip_exports_reference_name_when_explicitly_selected()
+    {
+        var state = new OptimizelyRoundtripService().CreateState(JObject.Parse(SamplePayloads.Content), "en",
+            ["name"], [JObject.Parse(SamplePayloads.ReferenceContent)]);
+        var html = new OptimizelyContentToHtmlConverter().Convert(state);
+        var document = new OptimizelyHtmlToContentConverter().Convert(html);
+        Assert.AreEqual("How to buy", document.ReferenceEntries.Single().Fields.Single(f => f.Path == "name").Value);
     }
 
     [TestMethod]
