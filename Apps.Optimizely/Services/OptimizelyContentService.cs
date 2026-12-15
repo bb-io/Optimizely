@@ -110,49 +110,59 @@ public class OptimizelyContentService
         };
     }
 
-    public async Task<List<JObject>> GetReferenceContentsAsync(JObject content, IEnumerable<string>? referenceFields, string? locale = null, CancellationToken cancellationToken = default)
+    public async Task<DownloadedContent> GetDownloadContentAsync(string contentId, string? locale,
+        IEnumerable<string>? referenceFields, Action<string> logWarning, CancellationToken cancellationToken = default)
     {
-        var fieldDiscoveryService = new OptimizelyFieldDiscoveryService();
-        var selectedFields = fieldDiscoveryService.NormalizeReferenceFields(referenceFields);
-        var fallbackContent = await GetFallbackReferenceSourceContentAsync(content, selectedFields, cancellationToken);
+        if (string.IsNullOrWhiteSpace(contentId))
+            throw new PluginMisconfigurationException("Content ID is required.");
 
-        var references = new List<JObject>();
-        var foundFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var visitedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ContentReferenceHelper.GetContentId(content["contentLink"]) ?? string.Empty };
-        var pending = new Queue<(JObject Content, JObject? Fallback)>();
-        pending.Enqueue((content, fallbackContent));
+        var content = await GetContentAsync(contentId, locale, cancellationToken);
+        var rootId = ContentReferenceHelper.GetContentId(content["contentLink"]) ?? contentId;
+        var resolvedLocale = new OptimizelyRoundtripService().ResolveLocale(content, locale);
+        var selected = new OptimizelyFieldDiscoveryService().NormalizeReferenceFields(referenceFields);
+        var references = new List<DownloadedReference>();
+        var payloads = new List<RoundtripReferenceField>();
+        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { rootId };
+        var pending = new Queue<JObject>();
+        pending.Enqueue(content);
+        JObject? fallback = null;
 
         while (pending.TryDequeue(out var entry))
         {
-            foreach (var referenceField in selectedFields)
+            var isRoot = ReferenceEquals(entry, content);
+            foreach (var path in selected)
             {
-                var source = fieldDiscoveryService.HasReferenceField(entry.Content, referenceField) ? entry.Content
-                    : fieldDiscoveryService.HasReferenceField(entry.Fallback, referenceField) ? entry.Fallback
-                    : null;
-                if (source is null)
+                var ids = GetReferenceIds(entry, path).ToArray();
+                var source = entry;
+                if (ids.Length == 0 && isRoot && !string.IsNullOrWhiteSpace(locale))
                 {
-                    continue;
+                    fallback ??= await GetContentAsync(rootId, null, cancellationToken);
+                    source = fallback;
+                    ids = GetReferenceIds(source, path).ToArray();
                 }
+                if (ids.Length == 0)
+                    continue;
 
-                foundFields.Add(referenceField);
-                foreach (var referenceId in GetReferenceIds(source, referenceField).Where(visitedIds.Add).ToArray())
+                found.Add(path);
+                if (isRoot && source[path] is JObject field)
+                    payloads.Add(new RoundtripReferenceField { Path = path, Value = field });
+
+                foreach (var id in ids.Where(visited.Add))
                 {
-                    var referenceContent = await GetReferenceContentAsync(referenceId, locale, cancellationToken);
-                    referenceContent["blackbirdReferenceField"] = referenceField;
-                    references.Add(referenceContent);
-                    pending.Enqueue((referenceContent, null));
+                    var child = await GetReferenceContentAsync(id, resolvedLocale, cancellationToken);
+                    var childId = ContentReferenceHelper.GetContentId(child["contentLink"]) ?? id;
+                    references.Add(new DownloadedReference(childId, path, child));
+                    pending.Enqueue(child);
                 }
             }
         }
 
-        var missingField = selectedFields.FirstOrDefault(field => !foundFields.Contains(field));
-        if (missingField is not null)
-        {
-            throw new PluginMisconfigurationException(
-                $"Reference field '{missingField}' was not found in the content or its referenced entries. Please select a valid reference field.");
-        }
+        // A selected path may first appear on a deeply nested block.
+        foreach (var path in selected.Where(path => !found.Contains(path)))
+            logWarning($"Reference field '{path}' has no entries on content '{rootId}' ({resolvedLocale}) or its referenced entries. Skipping it.");
 
-        return references;
+        return new DownloadedContent(rootId, resolvedLocale, content, references, payloads);
     }
 
     private async Task<JObject> GetReferenceContentAsync(string referenceId, string? locale, CancellationToken cancellationToken)
@@ -161,22 +171,6 @@ public class OptimizelyContentService
         return !string.IsNullOrWhiteSpace(locale) && HasLanguage(referenceSourceContent, locale)
             ? await _client.GetContentAsync(referenceId, locale, cancellationToken)
             : referenceSourceContent;
-    }
-
-    public async Task<IReadOnlyCollection<RoundtripReferenceField>> GetReferenceFieldPayloadsAsync(JObject content, IEnumerable<string>? referenceFields, CancellationToken cancellationToken = default)
-    {
-        var selectedFields = new OptimizelyFieldDiscoveryService().NormalizeReferenceFields(referenceFields);
-        var fallbackContent = await GetFallbackReferenceSourceContentAsync(content, selectedFields, cancellationToken);
-
-        return selectedFields
-            .Select(referenceField => (Path: referenceField, Value: GetReferenceFieldValue(content, referenceField) ?? GetReferenceFieldValue(fallbackContent, referenceField)))
-            .Where(referenceField => referenceField.Value is not null)
-            .Select(referenceField => new RoundtripReferenceField
-            {
-                Path = referenceField.Path,
-                Value = (JObject)referenceField.Value!.DeepClone()
-            })
-            .ToArray();
     }
 
     public async Task<IReadOnlyCollection<string>> GetReferenceFieldPathsAsync(JObject content, CancellationToken cancellationToken = default)
@@ -249,32 +243,6 @@ public class OptimizelyContentService
         return referenceFields
             .Where(referenceField => targetContent[referenceField.Path] is not null)
             .ToArray();
-    }
-
-    private async Task<JObject?> GetFallbackReferenceSourceContentAsync(JObject content, IEnumerable<string>? referenceFields, CancellationToken cancellationToken)
-    {
-        if (referenceFields?.Any(field => !string.IsNullOrWhiteSpace(field)) != true)
-        {
-            return null;
-        }
-
-        var contentId = ContentReferenceHelper.GetContentId(content["contentLink"]);
-        if (string.IsNullOrWhiteSpace(contentId))
-        {
-            return null;
-        }
-
-        return await _client.GetContentAsync(contentId, null, cancellationToken);
-    }
-
-    private static JObject? GetReferenceFieldValue(JObject? content, string referenceField)
-    {
-        if (content?[referenceField] is not JObject fieldObject)
-        {
-            return null;
-        }
-
-        return GetReferenceIds(content, referenceField).Any() ? fieldObject : null;
     }
 
     public async Task UpdateLanguageBranchAsync(string contentId, string locale, JObject patch, CancellationToken cancellationToken = default)
@@ -383,25 +351,20 @@ public class OptimizelyContentService
 
     private static IEnumerable<string> GetReferenceIds(JObject content, string referenceField)
     {
-        var value = content.SelectToken($"{referenceField}.value");
-        if (value is JObject obj && ContentReferenceHelper.GetContentId(obj) is { } singleReferenceId)
-        {
-            yield return singleReferenceId;
+        if (!JsonPathHelper.TryGetValue(content, $"{referenceField}.value", out var value))
             yield break;
-        }
+
+        if (value is JObject obj && ContentReferenceHelper.GetContentId(obj) is { } singleReferenceId)
+            yield return singleReferenceId;
 
         if (value is not JArray array)
-        {
             yield break;
-        }
 
-        foreach (var item in array)
+        foreach (var item in array.OfType<JObject>())
         {
             var referenceId = ContentReferenceHelper.GetContentId(item["contentLink"]) ?? ContentReferenceHelper.GetContentId(item);
-            if (!string.IsNullOrWhiteSpace(referenceId))
-            {
+            if (referenceId != null)
                 yield return referenceId;
-            }
         }
     }
 

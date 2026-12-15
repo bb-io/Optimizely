@@ -33,29 +33,47 @@ public class OptimizelyRoundtripService
 
     public RoundtripState CreateState(JObject content, string locale, IEnumerable<string>? additionalPaths, IEnumerable<RoundtripReferenceField> referenceFields, IEnumerable<JObject> references)
     {
-        // Default paths (name, meta title) belong to the main entry only: for referenced blocks "name" is
-        // an internal editor label, so only the explicitly selected fields are exported.
-        var referencePaths = NormalizePaths(additionalPaths);
+        var entries = references.Select(reference => new DownloadedReference(
+            ContentReferenceHelper.GetContentId(reference["contentLink"]) ?? string.Empty,
+            reference["blackbirdReferenceField"]?.ToString() ?? string.Empty, reference));
+        var download = new DownloadedContent(ContentReferenceHelper.GetContentId(content["contentLink"]) ?? string.Empty,
+            locale, content, entries.ToArray(), referenceFields.ToArray());
+        return CreateState(download, additionalPaths);
+    }
 
-        return new RoundtripState
+    public RoundtripState CreateState(DownloadedContent download, IEnumerable<string>? additionalPaths, Action<string>? logWarning = null)
+    {
+        // Only the root gets implicit defaults. Block names are often internal editor labels.
+        var selected = NormalizePaths(additionalPaths);
+        var state = new RoundtripState
         {
-            ContentId = ContentReferenceHelper.GetContentId(content["contentLink"]) ?? string.Empty,
-            Locale = locale,
-            ContentName = content["name"]?.ToString(),
-            OriginalJson = content,
-            Fields = GetFields(content, GetRequestedPaths(additionalPaths)),
-            ReferenceFields = referenceFields.ToArray(),
-            ReferenceEntries = references
+            ContentId = download.ContentId,
+            Locale = download.Locale,
+            ContentName = download.Content["name"]?.ToString(),
+            OriginalJson = download.Content,
+            Fields = GetFields(download.Content, GetRequestedPaths(selected)),
+            ReferenceFields = download.ReferenceFields,
+            ReferenceEntries = download.References
                 .Select(reference => new RoundtripReferenceState
                 {
-                    ReferenceField = reference["blackbirdReferenceField"]?.ToString() ?? string.Empty,
-                    ContentId = ContentReferenceHelper.GetContentId(reference["contentLink"]) ?? string.Empty,
-                    ContentName = reference["name"]?.ToString(),
-                    OriginalJson = reference,
-                    Fields = GetFields(reference, referencePaths)
+                    ReferenceField = reference.ReferenceField,
+                    ContentId = reference.ContentId,
+                    ContentName = reference.Content["name"]?.ToString(),
+                    OriginalJson = reference.Content,
+                    Fields = GetFields(reference.Content, selected)
                 })
                 .ToArray()
         };
+
+        if (logWarning != null && selected.Count > 0)
+        {
+            var exported = state.Fields.Concat(state.ReferenceEntries.SelectMany(entry => entry.Fields));
+            var skipped = selected.Except(exported.Select(field => field.Path), StringComparer.OrdinalIgnoreCase).ToArray();
+            if (skipped.Length > 0)
+                logWarning($"Skipped localizable fields with no supported value on content '{state.ContentId}' ({state.Locale}) or its referenced entries: {string.Join(", ", skipped)}.");
+        }
+
+        return state;
     }
 
     public JObject BuildPatch(RoundtripContentDocument document, OptimizelyLanguageDto language)

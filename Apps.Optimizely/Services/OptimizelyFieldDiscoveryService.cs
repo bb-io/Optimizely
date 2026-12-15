@@ -1,4 +1,3 @@
-using Apps.Optimizely.Utils;
 using Newtonsoft.Json.Linq;
 
 namespace Apps.Optimizely.Services;
@@ -71,14 +70,6 @@ public class OptimizelyFieldDiscoveryService
             .Select(NormalizeReferenceField)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
-    }
-
-    public bool HasReferenceField(JObject? content, string normalizedField)
-    {
-        return content is not null &&
-               JsonPathHelper.TryGetValue(content, $"{normalizedField}.value", out var value) &&
-               value is not null &&
-               IsReferenceValue(value);
     }
 
     private void CollectLocalizablePaths(string path, JToken token, ISet<string> paths)
