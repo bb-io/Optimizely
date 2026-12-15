@@ -1,6 +1,7 @@
 using System.Net.Mime;
 using System.Text;
 using Apps.Optimizely.Html;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Apps.Optimizely.Models.Errors;
 using Apps.Optimizely.Models.Requests;
@@ -69,6 +70,56 @@ public class ContentActions(InvocationContext invocationContext, IFileManagement
         {
             Content = file,
             ContentId = input.ContentId
+        };
+    }
+
+    [Action("Get content original JSON", Description = "Outputs the original JSON of a content item and its referenced entries as a file.")]
+    public async Task<GetContentOriginalJsonOutput> GetContentOriginalJson([ActionParameter] GetContentOriginalJsonRequest input)
+    {
+        if (string.IsNullOrWhiteSpace(input.ContentId))
+            throw new PluginMisconfigurationException("Content ID is required.");
+
+        var service = new OptimizelyContentService(Client);
+        var roundtripService = new OptimizelyRoundtripService();
+
+        var content = await service.GetContentAsync(input.ContentId, input.Locale);
+        var locale = roundtripService.ResolveLocale(content, input.Locale);
+        var references = await service.GetReferenceContentsAsync(content, input.ReferenceFields, locale);
+        var resolvedContentId = ContentReferenceHelper.GetContentId(content["contentLink"]) ?? input.ContentId;
+
+        var referenceArray = new JArray();
+        foreach (var reference in references)
+        {
+            var referenceField = reference["blackbirdReferenceField"]?.ToString() ?? string.Empty;
+            var referenceContent = (JObject)reference.DeepClone();
+            referenceContent.Remove("blackbirdReferenceField");
+
+            referenceArray.Add(new JObject
+            {
+                ["contentId"] = ContentReferenceHelper.GetContentId(referenceContent["contentLink"]) ?? string.Empty,
+                ["referenceField"] = referenceField,
+                ["content"] = referenceContent
+            });
+        }
+
+        var payload = new JObject
+        {
+            ["contentId"] = resolvedContentId,
+            ["locale"] = locale,
+            ["content"] = content.DeepClone(),
+            ["references"] = referenceArray
+        };
+
+        var json = payload.ToString(Formatting.Indented);
+        var fileName = $"{FileNameSanitizer.Sanitize(content["name"]?.ToString(), input.ContentId)}_{locale}.json";
+        await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
+        var file = await fileManagementClient.UploadAsync(stream, MediaTypeNames.Application.Json, fileName);
+
+        return new GetContentOriginalJsonOutput
+        {
+            Content = file,
+            ContentId = resolvedContentId,
+            Locale = locale
         };
     }
 

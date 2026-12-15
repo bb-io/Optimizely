@@ -242,6 +242,7 @@ The app validates the connection by requesting an access token from `/api/episer
 
 - **Search content** walks the content tree below the selected root content ID and filters the returned nodes in memory by GUID, content type, name, category, locale, publish window, and publication status. You can also cap the traversal with `Max depth` and `Max results`.
 - **Download content** downloads the selected content item from `/api/episerver/v3.0/contentmanagement/{contentId}` and converts the selected localizable fields into a Blackbird interoperable HTML file. You can also choose reference fields so the linked content entries are embedded into the exported file.
+- **Get content original JSON** outputs the original JSON of the selected content item from `/api/episerver/v3.0/contentmanagement/{contentId}` as a JSON file. When reference fields are selected, the linked content entries are resolved the same way as in **Download content** and included in the output JSON.
 - **Upload content** accepts a translated `.html`, `.xlf`, or `.xliff` file and patches the selected language variant in Optimizely. Reference entries are updated after the main content item. If a reference update fails, the action returns a partial-failure result instead of throwing for the entire upload.
 
 ### Languages
