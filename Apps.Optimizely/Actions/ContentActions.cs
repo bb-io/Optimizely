@@ -66,22 +66,14 @@ public class ContentActions(InvocationContext invocationContext, IFileManagement
     [Action("Download content", Description = "Download selected localizable Optimizely fields as a Blackbird interoperable HTML file.")]
     public async Task<DownloadContentOutput> DownloadContent([ActionParameter] DownloadContentRequest input)
     {
-        var service = new OptimizelyContentService(Client);
-        var roundtripService = new OptimizelyRoundtripService();
-        var htmlConverter = new OptimizelyContentToHtmlConverter();
+        var download = await new OptimizelyContentService(Client).GetDownloadContentAsync(
+            input.ContentId, input.Locale, input.ReferenceFields, LogDownloadWarning);
+        var state = new OptimizelyRoundtripService().CreateState(download, input.LocalizableFields, LogDownloadWarning);
+        var html = new OptimizelyContentToHtmlConverter().Convert(state);
 
-        var content = await service.GetContentAsync(input.ContentId, input.Locale);
-        var locale = roundtripService.ResolveLocale(content, input.Locale);
-        var references = await service.GetReferenceContentsAsync(content, input.ReferenceFields, locale);
-        var referenceFields = await service.GetReferenceFieldPayloadsAsync(content, input.ReferenceFields);
-        var state = roundtripService.CreateState(content, locale, input.LocalizableFields, referenceFields, references);
-        var html = htmlConverter.Convert(state);
-
-        var fileName = $"{FileNameSanitizer.Sanitize(state.ContentName, input.ContentId)}_{locale}.html";
-        var file = await fileManagementClient.UploadAsync(
-            new MemoryStream(Encoding.UTF8.GetBytes(html)),
-            MediaTypeNames.Text.Html,
-            fileName);
+        var fileName = $"{FileNameSanitizer.Sanitize(state.ContentName, input.ContentId)}_{download.Locale}.html";
+        await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(html));
+        var file = await fileManagementClient.UploadAsync(stream, MediaTypeNames.Text.Html, fileName);
 
         return new DownloadContentOutput
         {
@@ -93,91 +85,22 @@ public class ContentActions(InvocationContext invocationContext, IFileManagement
     [Action("Get content original JSON", Description = "Outputs the original JSON of a content item and its referenced entries as a file.")]
     public async Task<GetContentOriginalJsonOutput> GetContentOriginalJson([ActionParameter] GetContentOriginalJsonRequest input)
     {
-        if (string.IsNullOrWhiteSpace(input.ContentId))
-            throw new PluginMisconfigurationException("Content ID is required.");
-
-        var service = new OptimizelyContentService(Client);
-        var roundtripService = new OptimizelyRoundtripService();
-
-        var content = await service.GetContentAsync(input.ContentId, input.Locale);
-        var locale = roundtripService.ResolveLocale(content, input.Locale);
-        var resolvedContentId = ContentReferenceHelper.GetContentId(content["contentLink"]) ?? input.ContentId;
-
-        var fieldDiscoveryService = new OptimizelyFieldDiscoveryService();
-        var selectedFields = fieldDiscoveryService.NormalizeReferenceFields(input.ReferenceFields);
-        var fallbackContent = selectedFields.Count > 0 && !string.IsNullOrWhiteSpace(input.Locale)
-            ? await service.GetContentAsync(resolvedContentId, null)
-            : null;
-
-        var referenceArray = new JArray();
-        var foundFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var visitedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ContentReferenceHelper.GetContentId(content["contentLink"]) ?? string.Empty };
-        var pending = new Queue<(JObject Content, JObject? Fallback)>();
-        pending.Enqueue((content, fallbackContent));
-
-        while (pending.TryDequeue(out var entry))
-        {
-            foreach (var referenceField in selectedFields)
-            {
-                var source = fieldDiscoveryService.HasReferenceField(entry.Content, referenceField) ? entry.Content
-                    : fieldDiscoveryService.HasReferenceField(entry.Fallback, referenceField) ? entry.Fallback
-                    : null;
-                if (source is null)
-                    continue;
-
-                foundFields.Add(referenceField);
-                string[] referenceIds = source.SelectToken($"{referenceField}.value") switch
-                {
-                    JObject obj when ContentReferenceHelper.GetContentId(obj) is { } singleId => [singleId],
-                    JArray array => array
-                        .Select(item => ContentReferenceHelper.GetContentId(item["contentLink"]) ?? ContentReferenceHelper.GetContentId(item))
-                        .Where(id => !string.IsNullOrWhiteSpace(id))
-                        .Select(id => id!)
-                        .ToArray(),
-                    _ => []
-                };
-
-                foreach (var referenceId in referenceIds.Where(visitedIds.Add).ToArray())
-                {
-                    var referenceSourceContent = await service.GetContentAsync(referenceId, null);
-                    var referenceContent = !string.IsNullOrWhiteSpace(locale) && service.HasLanguage(referenceSourceContent, locale)
-                        ? await service.GetContentAsync(referenceId, locale)
-                        : referenceSourceContent;
-
-                    referenceArray.Add(new JObject
-                    {
-                        ["contentId"] = ContentReferenceHelper.GetContentId(referenceContent["contentLink"]) ?? string.Empty,
-                        ["referenceField"] = referenceField,
-                        ["content"] = referenceContent.DeepClone()
-                    });
-                    pending.Enqueue((referenceContent, null));
-                }
-            }
-        }
-
-        foreach (var missingField in selectedFields.Where(field => !foundFields.Contains(field)))
-            InvocationContext.Logger?.LogWarning($"Reference field '{missingField}' has no entries on content '{resolvedContentId}' or its referenced entries; skipping.", []);
-
-        var payload = new JObject
-        {
-            ["contentId"] = resolvedContentId,
-            ["locale"] = locale,
-            ["content"] = content.DeepClone(),
-            ["references"] = referenceArray
-        };
-
-        var json = payload.ToString(Formatting.Indented);
-        var fileName = $"{FileNameSanitizer.Sanitize(content["name"]?.ToString(), input.ContentId)}_{locale}.json";
+        var download = await new OptimizelyContentService(Client).GetDownloadContentAsync(
+            input.ContentId, input.Locale, input.ReferenceFields, LogDownloadWarning);
+        var json = JsonConvert.SerializeObject(download, Formatting.Indented);
+        var fileName = $"{FileNameSanitizer.Sanitize(download.Content["name"]?.ToString(), input.ContentId)}_{download.Locale}.json";
         await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
         var file = await fileManagementClient.UploadAsync(stream, MediaTypeNames.Application.Json, fileName);
 
         return new GetContentOriginalJsonOutput
         {
             Content = file,
-            ContentId = resolvedContentId,
-            Locale = locale
+            ContentId = download.ContentId,
+            Locale = download.Locale
         };
     }
+
+    private void LogDownloadWarning(string message) => InvocationContext.Logger?.LogWarning(message, []);
 
     [BlueprintActionDefinition(BlueprintAction.UploadContent)]
     [Action("Upload content", Description = "Upload translated Optimizely content from a Blackbird HTML or XLIFF file.")]
