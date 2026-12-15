@@ -84,23 +84,62 @@ public class ContentActions(InvocationContext invocationContext, IFileManagement
 
         var content = await service.GetContentAsync(input.ContentId, input.Locale);
         var locale = roundtripService.ResolveLocale(content, input.Locale);
-        var references = await service.GetReferenceContentsAsync(content, input.ReferenceFields, locale);
         var resolvedContentId = ContentReferenceHelper.GetContentId(content["contentLink"]) ?? input.ContentId;
 
-        var referenceArray = new JArray();
-        foreach (var reference in references)
-        {
-            var referenceField = reference["blackbirdReferenceField"]?.ToString() ?? string.Empty;
-            var referenceContent = (JObject)reference.DeepClone();
-            referenceContent.Remove("blackbirdReferenceField");
+        var fieldDiscoveryService = new OptimizelyFieldDiscoveryService();
+        var selectedFields = fieldDiscoveryService.NormalizeReferenceFields(input.ReferenceFields);
+        var fallbackContent = selectedFields.Count > 0 && !string.IsNullOrWhiteSpace(input.Locale)
+            ? await service.GetContentAsync(resolvedContentId, null)
+            : null;
 
-            referenceArray.Add(new JObject
+        var referenceArray = new JArray();
+        var foundFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visitedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ContentReferenceHelper.GetContentId(content["contentLink"]) ?? string.Empty };
+        var pending = new Queue<(JObject Content, JObject? Fallback)>();
+        pending.Enqueue((content, fallbackContent));
+
+        while (pending.TryDequeue(out var entry))
+        {
+            foreach (var referenceField in selectedFields)
             {
-                ["contentId"] = ContentReferenceHelper.GetContentId(referenceContent["contentLink"]) ?? string.Empty,
-                ["referenceField"] = referenceField,
-                ["content"] = referenceContent
-            });
+                var source = fieldDiscoveryService.HasReferenceField(entry.Content, referenceField) ? entry.Content
+                    : fieldDiscoveryService.HasReferenceField(entry.Fallback, referenceField) ? entry.Fallback
+                    : null;
+                if (source is null)
+                    continue;
+
+                foundFields.Add(referenceField);
+                string[] referenceIds = source.SelectToken($"{referenceField}.value") switch
+                {
+                    JObject obj when ContentReferenceHelper.GetContentId(obj) is { } singleId => [singleId],
+                    JArray array => array
+                        .Select(item => ContentReferenceHelper.GetContentId(item["contentLink"]) ?? ContentReferenceHelper.GetContentId(item))
+                        .Where(id => !string.IsNullOrWhiteSpace(id))
+                        .Select(id => id!)
+                        .ToArray(),
+                    _ => []
+                };
+
+                foreach (var referenceId in referenceIds.Where(visitedIds.Add).ToArray())
+                {
+                    var referenceSourceContent = await service.GetContentAsync(referenceId, null);
+                    var referenceContent = !string.IsNullOrWhiteSpace(locale) && service.HasLanguage(referenceSourceContent, locale)
+                        ? await service.GetContentAsync(referenceId, locale)
+                        : referenceSourceContent;
+
+                    referenceArray.Add(new JObject
+                    {
+                        ["contentId"] = ContentReferenceHelper.GetContentId(referenceContent["contentLink"]) ?? string.Empty,
+                        ["referenceField"] = referenceField,
+                        ["content"] = referenceContent.DeepClone()
+                    });
+                    pending.Enqueue((referenceContent, null));
+                }
+            }
         }
+
+        foreach (var missingField in selectedFields.Where(field => !foundFields.Contains(field)))
+            InvocationContext.Logger?.LogWarning($"Reference field '{missingField}' has no entries on content '{resolvedContentId}' or its referenced entries; skipping.", []);
 
         var payload = new JObject
         {
