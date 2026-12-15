@@ -12,6 +12,24 @@ namespace Tests.Optimizely;
 public class ActionTests : TestBase
 {
     [TestMethod]
+    public async Task Analyze_content_structure_returns_a_report_for_multiple_roots()
+    {
+        var actions = new ContentActions(InvocationContext, FileManager);
+        var result = await actions.AnalyzeContentStructure(new AnalyzeContentStructureRequest
+        {
+            ContentIds = ["5", "30"], Locale = "en", ReferenceDiscovery = "Selected",
+            ReferenceFields = ["mainContentArea"]
+        });
+
+        var report = Newtonsoft.Json.Linq.JObject.Parse(FileManager.ReadOutputAsString(result.DiscoveryReport));
+        Assert.AreEqual(2, result.RootsAnalyzed);
+        Assert.AreEqual(2, report["roots"]!.Count());
+        Assert.AreEqual(result.DiscoveryComplete, (bool)report["summary"]!["discoveryComplete"]!);
+        CollectionAssert.Contains(result.LocalizableFields, "teaserText.value");
+        CollectionAssert.Contains(result.ReferenceFields, "mainContentArea");
+    }
+
+    [TestMethod]
     public async Task Search_content_filters_by_name()
     {
         var actions = new ContentActions(InvocationContext, FileManager);

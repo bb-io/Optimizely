@@ -53,6 +53,21 @@ public class Client : BlackBirdRestClient
         return await ExecuteWithErrorHandling<JObject>(request);
     }
 
+    public async Task<JObject?> GetDiscoveryContentAsync(string contentId, string? locale)
+    {
+        var request = await CreateAuthenticatedRequestAsync(string.Format(ApiConstants.ContentManagementResource, Uri.EscapeDataString(contentId)), Method.Get, CancellationToken.None);
+        AddLanguageHeaders(request, locale);
+        var response = await ExecuteAsync(request);
+        if (IsHtmlResponse(response))
+            throw new PluginApplicationException(DescribeHtmlResponse(request, response));
+        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+            return null;
+        if (!response.IsSuccessStatusCode)
+            throw ConfigureErrorException(response);
+
+        return ParseResponse<JObject>(request, response);
+    }
+
     public async Task PatchContentAsync(string contentId, string locale, JObject patchBody, CancellationToken cancellationToken = default)
     {
         var request = await CreateAuthenticatedRequestAsync(string.Format(ApiConstants.ContentManagementResource, contentId), Method.Patch, cancellationToken);
@@ -153,6 +168,11 @@ public class Client : BlackBirdRestClient
     public override async Task<T> ExecuteWithErrorHandling<T>(RestRequest request)
     {
         var response = await ExecuteWithErrorHandling(request);
+        return ParseResponse<T>(request, response);
+    }
+
+    private T ParseResponse<T>(RestRequest request, RestResponse response)
+    {
         if (IsHtmlResponse(response))
         {
             throw new PluginApplicationException(DescribeHtmlResponse(request, response));
