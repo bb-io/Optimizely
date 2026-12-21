@@ -210,9 +210,7 @@ public class OptimizelyContentService
     {
         foreach (var property in sourceContent.Properties())
         {
-            if (patch[property.Name] is not null ||
-                IsExcludedFromCreatePayload(property.Name) ||
-                property.Name.Equals("seoUri", StringComparison.OrdinalIgnoreCase))
+            if (patch[property.Name] is not null || IsExcludedFromCreatePayload(property.Name))
             {
                 continue;
             }
@@ -376,9 +374,12 @@ public class OptimizelyContentService
             Fields = document.Fields
         }, locale, language);
 
+    // Commerce requires a unique SEO URL across all languages, so a branch must not reuse the source value.
+    // Optimizely generates one for the new branch when it is omitted.
     private static bool IsExcludedFromCreatePayload(string propertyName)
     {
-        return propertyName is
+        return propertyName.Equals("seoUri", StringComparison.OrdinalIgnoreCase) ||
+               propertyName is
             "contentLink" or
             "language" or
             "existingLanguages" or
