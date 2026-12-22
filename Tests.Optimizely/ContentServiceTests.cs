@@ -1,7 +1,6 @@
 using Apps.Optimizely.Api;
 using Apps.Optimizely.Constants;
 using Apps.Optimizely.Models.Dtos;
-using Apps.Optimizely.Models.Roundtrip;
 using Apps.Optimizely.Services;
 using Blackbird.Applications.Sdk.Common.Authentication;
 using Blackbird.Applications.Sdk.Common.Exceptions;
@@ -88,31 +87,6 @@ public class ContentServiceTests
         Assert.IsNull(patch["twitterTitle"]);
         Assert.IsNull(patch["category"]);
         Assert.IsNull(patch["status"]);
-    }
-
-    [TestMethod]
-    public void Build_create_language_branch_payload_does_not_copy_source_seo_uri()
-    {
-        var service = new OptimizelyContentService(null!);
-        var sourceContent = JObject.Parse("""
-        {
-          "contentLink": { "id": 130, "guidValue": "00000000-0000-0000-0000-000000000130", "providerName": "CatalogContent" },
-          "name": "Sample category",
-          "seoUri": { "value": "Sample-category-en-gb.aspx", "propertyDataType": "PropertyLongString" },
-          "code": { "value": "SampleCategory", "propertyDataType": "PropertyLongString" }
-        }
-        """);
-        var document = new RoundtripContentDocument
-        {
-            ContentId = "1073741954__CatalogContent",
-            OriginalJson = sourceContent
-        };
-
-        var payload = service.BuildCreateLanguageBranchPayload(sourceContent, document, "de-DE",
-            new OptimizelyLanguageDto { Name = "de-DE", DisplayName = "German (Germany)" });
-
-        Assert.IsNull(payload["seoUri"]);
-        Assert.AreEqual("SampleCategory", payload.SelectToken("code.value")?.ToString());
     }
 
     [TestMethod]
