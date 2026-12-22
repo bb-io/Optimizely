@@ -9,13 +9,22 @@ using Blackbird.Applications.Sdk.Utils.Extensions.Sdk;
 using Blackbird.Applications.Sdk.Utils.RestSharp;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using Polly;
+using Polly.Retry;
 using RestSharp;
 
 namespace Apps.Optimizely.Api;
 
 public class Client : BlackBirdRestClient
 {
+    private const int RetryCount = 3;
+    private const int BaseBackoffSeconds = 2;
+    private const int MaxBackoffSeconds = 30;
+
+    private static readonly Random Jitter = new();
+
     private readonly AuthenticationCredentialsProvider[] _creds;
+    private readonly AsyncRetryPolicy<RestResponse> _retryPolicy;
     private string? _accessToken;
 
     protected override JsonSerializerSettings? JsonSettings => new()
@@ -31,6 +40,10 @@ public class Client : BlackBirdRestClient
     })
     {
         _creds = creds.ToArray();
+        _retryPolicy = Policy
+            .HandleResult<RestResponse>(IsTransientFailure)
+            .WaitAndRetryAsync(RetryCount, (retryAttempt, outcome, _) => GetRetryDelay(retryAttempt, outcome.Result),
+                (_, _, _, _) => Task.CompletedTask);
     }
 
     public RestRequest CreateTokenRequest()
@@ -57,7 +70,7 @@ public class Client : BlackBirdRestClient
     {
         var request = await CreateAuthenticatedRequestAsync(string.Format(ApiConstants.ContentManagementResource, Uri.EscapeDataString(contentId)), Method.Get, CancellationToken.None);
         AddLanguageHeaders(request, locale);
-        var response = await ExecuteAsync(request);
+        var response = await SendWithRetryAsync(request, CancellationToken.None);
         if (IsHtmlResponse(response))
             throw new PluginApplicationException(DescribeHtmlResponse(request, response));
         if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
@@ -87,7 +100,7 @@ public class Client : BlackBirdRestClient
             AddMinimalValidationHeader(request);
             request.AddStringBody(body.ToString(Formatting.None), ContentType.Json);
 
-            var response = await ExecuteAsync(request, cancellationToken);
+            var response = await SendWithRetryAsync(request, cancellationToken);
             if (response.IsSuccessStatusCode)
             {
                 return;
@@ -156,7 +169,7 @@ public class Client : BlackBirdRestClient
 
     public override async Task<RestResponse> ExecuteWithErrorHandling(RestRequest request)
     {
-        var response = await ExecuteAsync(request);
+        var response = await SendWithRetryAsync(request, CancellationToken.None);
         if (!response.IsSuccessStatusCode)
         {
             throw ConfigureErrorException(response);
@@ -169,6 +182,32 @@ public class Client : BlackBirdRestClient
     {
         var response = await ExecuteWithErrorHandling(request);
         return ParseResponse<T>(request, response);
+    }
+
+    private Task<RestResponse> SendWithRetryAsync(RestRequest request, CancellationToken cancellationToken)
+        => _retryPolicy.ExecuteAsync(token => SendAsync(request, token), cancellationToken);
+
+    protected virtual Task<RestResponse> SendAsync(RestRequest request, CancellationToken cancellationToken)
+        => ExecuteAsync(request, cancellationToken);
+
+    // Optimizely occasionally fails with a generic 5xx that succeeds on a second attempt.
+    // Client errors (4xx) are deterministic, so they surface immediately with their message.
+    private static bool IsTransientFailure(RestResponse response)
+        => response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500;
+
+    protected virtual TimeSpan GetRetryDelay(int retryAttempt, RestResponse response)
+    {
+        var retryAfter = response.Headers?
+            .FirstOrDefault(header => string.Equals(header.Name, "Retry-After", StringComparison.OrdinalIgnoreCase))?
+            .Value?.ToString();
+
+        if (int.TryParse(retryAfter, out var seconds) && seconds > 0)
+        {
+            return TimeSpan.FromSeconds(Math.Min(seconds, MaxBackoffSeconds));
+        }
+
+        var backoff = Math.Min(BaseBackoffSeconds * Math.Pow(2, retryAttempt - 1), MaxBackoffSeconds);
+        return TimeSpan.FromSeconds(backoff) + TimeSpan.FromMilliseconds(Jitter.Next(0, 500));
     }
 
     private T ParseResponse<T>(RestRequest request, RestResponse response)
