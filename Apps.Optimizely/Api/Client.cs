@@ -66,6 +66,93 @@ public class Client : BlackBirdRestClient
         return await ExecuteWithErrorHandling<JObject>(request);
     }
 
+    public string? NormalizeAbsoluteUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return null;
+
+        var trimmed = url.Trim();
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var absoluteUri) &&
+            (absoluteUri.Scheme == Uri.UriSchemeHttp || absoluteUri.Scheme == Uri.UriSchemeHttps))
+            return trimmed;
+
+        var baseUrl = UrlHelper.Normalize(_creds.Get(CredsNames.BaseUrl).Value);
+        var baseUri = new Uri($"{baseUrl}/");
+        return new Uri(baseUri, trimmed).ToString();
+    }
+
+    public async Task<MediaDownloadResult> DownloadMediaBytesAsync(string urlOrResource, string? locale = null, CancellationToken cancellationToken = default)
+    {
+        var request = new RestRequest(urlOrResource, Method.Get);
+        request.AddHeader("Authorization", $"Bearer {await GetAccessTokenAsync(cancellationToken)}");
+        request.AddHeader("Accept", "*/*");
+        AddLanguageHeaders(request, locale);
+
+        var response = await SendWithRetryAsync(request, cancellationToken);
+        if (!string.Equals(response.ContentType, "image/svg+xml", StringComparison.OrdinalIgnoreCase) && IsHtmlResponse(response))
+            throw new PluginApplicationException(DescribeHtmlResponse(request, response));
+        if (!response.IsSuccessStatusCode)
+            throw ConfigureErrorException(response);
+
+        var contentType = response.ContentType ?? GetHeaderValue(response, "Content-Type");
+        var contentDisposition = GetHeaderValue(response, "Content-Disposition");
+        var bytes = response.RawBytes ?? [];
+        return new MediaDownloadResult(bytes, contentType, contentDisposition);
+    }
+
+    public async Task<JObject> CreateMediaMultipartAsync(
+        JObject contentJson,
+        byte[] fileBytes,
+        string fileName,
+        string fileContentType,
+        string? locale = null,
+        CancellationToken cancellationToken = default)
+    {
+        var request = await CreateMultipartMediaRequestAsync(
+            string.Format(ApiConstants.ContentManagementResource, string.Empty),
+            Method.Post,
+            contentJson,
+            fileBytes,
+            fileName,
+            fileContentType,
+            locale,
+            includeParentLocationRule: true,
+            cancellationToken);
+
+        var response = await SendWithRetryAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+            throw ConfigureErrorException(response);
+
+        return ParseResponse<JObject>(request, response);
+    }
+
+    public async Task PatchMediaMultipartAsync(
+        string contentId,
+        JObject contentJson,
+        byte[] fileBytes,
+        string fileName,
+        string fileContentType,
+        string? locale = null,
+        CancellationToken cancellationToken = default)
+    {
+        var request = await CreateMultipartMediaRequestAsync(
+            string.Format(ApiConstants.ContentManagementResource, Uri.EscapeDataString(contentId)),
+            Method.Patch,
+            contentJson,
+            fileBytes,
+            fileName,
+            fileContentType,
+            locale,
+            includeParentLocationRule: false,
+            cancellationToken);
+
+        var response = await SendWithRetryAsync(request, cancellationToken);
+        if (IsHtmlResponse(response))
+            throw new PluginApplicationException(DescribeHtmlResponse(request, response));
+        if (!response.IsSuccessStatusCode)
+            throw ConfigureErrorException(response);
+    }
+
     public async Task<JObject?> GetDiscoveryContentAsync(string contentId, string? locale)
     {
         var request = await CreateAuthenticatedRequestAsync(string.Format(ApiConstants.ContentManagementResource, Uri.EscapeDataString(contentId)), Method.Get, CancellationToken.None);
@@ -286,6 +373,34 @@ public class Client : BlackBirdRestClient
         return request;
     }
 
+    private async Task<RestRequest> CreateMultipartMediaRequestAsync(
+        string resource,
+        Method method,
+        JObject contentJson,
+        byte[] fileBytes,
+        string fileName,
+        string fileContentType,
+        string? locale,
+        bool includeParentLocationRule,
+        CancellationToken cancellationToken)
+    {
+        var request = await CreateAuthenticatedRequestAsync(resource, method, cancellationToken);
+        request.AlwaysMultipartFormData = true;
+        AddLanguageHeaders(request, locale);
+        AddMinimalValidationHeader(request);
+        if (includeParentLocationRule)
+            request.AddHeader("x-epi-parent-location-rule", "Direct");
+
+        request.AddParameter(new BodyParameter("content", contentJson.ToString(Formatting.None), ContentType.Json, DataFormat.None));
+        ContentType mediaContentType = string.IsNullOrWhiteSpace(fileContentType) ? ContentType.Binary : fileContentType;
+        request.AddFile("file", fileBytes, fileName, mediaContentType);
+        return request;
+    }
+
+    private static string? GetHeaderValue(RestResponse response, string name) =>
+        response.ContentHeaders?.FirstOrDefault(h => string.Equals(h.Name, name, StringComparison.OrdinalIgnoreCase))?.Value?.ToString()
+        ?? response.Headers?.FirstOrDefault(h => string.Equals(h.Name, name, StringComparison.OrdinalIgnoreCase))?.Value?.ToString();
+
     private static void AddLanguageHeaders(RestRequest request, string? locale)
     {
         if (string.IsNullOrWhiteSpace(locale))
@@ -338,3 +453,5 @@ public class Client : BlackBirdRestClient
             : ScopeHelper.Normalize(configuredScopes);
     }
 }
+
+public sealed record MediaDownloadResult(byte[] Bytes, string? ContentType, string? ContentDisposition);
