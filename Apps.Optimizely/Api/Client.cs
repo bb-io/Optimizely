@@ -89,7 +89,8 @@ public class Client : BlackBirdRestClient
         AddLanguageHeaders(request, locale);
 
         var response = await SendWithRetryAsync(request, cancellationToken);
-        if (!string.Equals(response.ContentType, "image/svg+xml", StringComparison.OrdinalIgnoreCase) && IsHtmlResponse(response))
+        var mediaType = response.ContentType?.Split(';')[0].Trim();
+        if (!string.Equals(mediaType, "image/svg+xml", StringComparison.OrdinalIgnoreCase) && IsHtmlResponse(response))
             throw new PluginApplicationException(DescribeHtmlResponse(request, response));
         if (!response.IsSuccessStatusCode)
             throw ConfigureErrorException(response);

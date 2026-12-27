@@ -144,6 +144,116 @@ public sealed class MediaActionsTests
         StringAssert.Contains(ex.Message, "/Util/Login");
     }
 
+    [TestMethod]
+    public async Task DownloadMedia_PropertyStringMimeTypeWithoutExtension_ExtractsMimeTypeAndAppendsDocxExtension()
+    {
+        var expectedBytes = Encoding.UTF8.GetBytes("PK-property-string-docx");
+        var fileManager = new FakeFileManagementClient();
+        var client = new ScriptedClient(request =>
+        {
+            if (request.Resource == "/api/episerver/v3.0/contentmanagement/11")
+                return JsonResponse(request, HttpStatusCode.OK, $$"""
+                {
+                  "contentLink": { "id": 11, "guidValue": "guid-11" },
+                  "contentType": ["Media", "GenericMedia"],
+                  "mimeType": { "value": "{{DocxMimeType}}", "propertyDataType": "PropertyString" },
+                  "name": "Handout",
+                  "url": "/globalassets/handout"
+                }
+                """);
+
+            if (request.Resource == $"{BaseUrl}/globalassets/handout")
+                return new RestResponse(request)
+                {
+                    StatusCode = HttpStatusCode.OK,
+                    IsSuccessStatusCode = true,
+                    ResponseStatus = ResponseStatus.Completed,
+                    ContentType = "application/octet-stream",
+                    RawBytes = expectedBytes
+                };
+
+            throw new InvalidOperationException($"Unexpected request: {request.Method} {request.Resource}");
+        });
+        var actions = CreateActions(client, fileManager);
+
+        var output = await actions.DownloadMedia(new DownloadMediaRequest { ContentId = "11" });
+
+        Assert.AreEqual(DocxMimeType, output.ContentType);
+        Assert.AreEqual("Handout.docx", output.File.Name);
+        Assert.AreEqual(DocxMimeType, output.File.ContentType);
+        Assert.AreEqual("Handout.docx", fileManager.UploadedFileName);
+        Assert.AreEqual(DocxMimeType, fileManager.UploadedContentType);
+        CollectionAssert.AreEqual(expectedBytes, fileManager.UploadedBytes);
+    }
+
+    [TestMethod]
+    public async Task DownloadMedia_SvgWithCharsetParameter_SucceedsAndNormalizesContentType()
+    {
+        const string svgBody = "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>";
+        var expectedBytes = Encoding.UTF8.GetBytes(svgBody);
+        var fileManager = new FakeFileManagementClient();
+        var client = new ScriptedClient(request =>
+        {
+            if (request.Resource == "/api/episerver/v3.0/contentmanagement/12")
+                return JsonResponse(request, HttpStatusCode.OK, """
+                {
+                  "contentLink": { "id": 12, "guidValue": "guid-12" },
+                  "contentType": ["Media", "ImageFile"],
+                  "name": "logo.svg",
+                  "url": "/globalassets/logo.svg"
+                }
+                """);
+
+            if (request.Resource == $"{BaseUrl}/globalassets/logo.svg")
+                return new RestResponse(request)
+                {
+                    StatusCode = HttpStatusCode.OK,
+                    IsSuccessStatusCode = true,
+                    ResponseStatus = ResponseStatus.Completed,
+                    ContentType = "image/svg+xml; charset=utf-8",
+                    Content = svgBody,
+                    RawBytes = expectedBytes
+                };
+
+            throw new InvalidOperationException($"Unexpected request: {request.Method} {request.Resource}");
+        });
+        var actions = CreateActions(client, fileManager);
+
+        var output = await actions.DownloadMedia(new DownloadMediaRequest { ContentId = "12" });
+
+        Assert.AreEqual("image/svg+xml", output.ContentType);
+        Assert.AreEqual("image/svg+xml", output.File.ContentType);
+        Assert.AreEqual("logo.svg", output.File.Name);
+        Assert.AreEqual("image/svg+xml", fileManager.UploadedContentType);
+        CollectionAssert.AreEqual(expectedBytes, fileManager.UploadedBytes);
+    }
+
+    [TestMethod]
+    public async Task DownloadMedia_NonMediaContentWithoutMimeType_ThrowsMisconfigurationExceptionWithoutBinaryDownload()
+    {
+        var client = new ScriptedClient(request =>
+        {
+            if (request.Resource == "/api/episerver/v3.0/contentmanagement/5")
+                return JsonResponse(request, HttpStatusCode.OK, """
+                {
+                  "contentLink": { "id": 5, "guidValue": "guid-5" },
+                  "contentType": ["Page", "StartPage"],
+                  "name": "Start",
+                  "url": "/en/"
+                }
+                """);
+
+            throw new InvalidOperationException($"Unexpected request: {request.Method} {request.Resource}");
+        });
+        var actions = CreateActions(client, new FakeFileManagementClient());
+
+        var ex = await Assert.ThrowsExceptionAsync<PluginMisconfigurationException>(
+            () => actions.DownloadMedia(new DownloadMediaRequest { ContentId = "5" }));
+
+        StringAssert.Contains(ex.Message, "not a downloadable media item");
+        Assert.AreEqual(1, client.RecordedRequests.Count);
+    }
+
     [DataTestMethod]
     [DataRow(null, null, DisplayName = "Both null")]
     [DataRow("", "", DisplayName = "Both empty")]

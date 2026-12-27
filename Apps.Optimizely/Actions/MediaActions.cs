@@ -74,6 +74,16 @@ public class MediaActions(InvocationContext invocationContext, IFileManagementCl
         var requestedId = input.ContentId.Trim();
         var content = await ApiClient.GetContentAsync(requestedId, input.Locale);
 
+        var mimeToken = content["mimeType"];
+        var cmsMimeType = mimeToken?["value"]?.ToString()
+                          ?? (mimeToken is JValue ? mimeToken.ToString() : null);
+
+        if (content["contentType"] is JArray contentTypes &&
+            contentTypes.Count > 0 &&
+            !contentTypes.Any(t => string.Equals(t.ToString(), "Media", StringComparison.OrdinalIgnoreCase)) &&
+            string.IsNullOrWhiteSpace(cmsMimeType))
+            throw new PluginMisconfigurationException($"Content '{requestedId}' is not a downloadable media item.");
+
         var rawUrl = FirstNonEmpty(
             content["url"]?.ToString(),
             content.SelectToken("contentLink.url")?.ToString(),
@@ -86,7 +96,6 @@ public class MediaActions(InvocationContext invocationContext, IFileManagementCl
         var mediaDownload = await ApiClient.DownloadMediaBytesAsync(absoluteUrl, input.Locale);
 
         var cmsName = content["name"]?.ToString();
-        var cmsMimeType = content["mimeType"]?.ToString();
         var dispositionFileName = ExtractDispositionFileName(mediaDownload.ContentDisposition);
         var urlFileName = ExtractUrlFileName(absoluteUrl);
         var initialContentType = ResolveContentType(mediaDownload.ContentType, cmsMimeType, dispositionFileName ?? urlFileName ?? cmsName);
