@@ -254,6 +254,115 @@ public sealed class MediaActionsTests
         Assert.AreEqual(1, client.RecordedRequests.Count);
     }
 
+    [TestMethod]
+    public async Task DownloadMedia_NullMimeTypeOnNonMediaContent_ThrowsMisconfigurationExceptionWithoutInvalidOperationException()
+    {
+        var client = new ScriptedClient(request =>
+        {
+            if (request.Resource == "/api/episerver/v3.0/contentmanagement/6")
+                return JsonResponse(request, HttpStatusCode.OK, """
+                {
+                  "contentLink": { "id": 6, "guidValue": "guid-6" },
+                  "contentType": ["Page", "StartPage"],
+                  "mimeType": null,
+                  "name": "Start",
+                  "url": "/en/"
+                }
+                """);
+
+            throw new InvalidOperationException($"Unexpected request: {request.Method} {request.Resource}");
+        });
+        var actions = CreateActions(client, new FakeFileManagementClient());
+
+        var ex = await Assert.ThrowsExceptionAsync<PluginMisconfigurationException>(
+            () => actions.DownloadMedia(new DownloadMediaRequest { ContentId = "6" }));
+
+        StringAssert.Contains(ex.Message, "not a downloadable media item");
+        Assert.AreEqual(1, client.RecordedRequests.Count);
+    }
+
+    [TestMethod]
+    public async Task DownloadMedia_NullMimeTypeOnMediaContent_FallsBackToBinaryContentType()
+    {
+        var expectedBytes = Encoding.UTF8.GetBytes("%PDF-1.7-null-mime");
+        var fileManager = new FakeFileManagementClient();
+        var client = new ScriptedClient(request =>
+        {
+            if (request.Resource == "/api/episerver/v3.0/contentmanagement/31")
+                return JsonResponse(request, HttpStatusCode.OK, """
+                {
+                  "contentLink": { "id": 31, "guidValue": "guid-31" },
+                  "contentType": ["Media", "GenericMedia"],
+                  "mimeType": null,
+                  "name": "Handout",
+                  "url": "/globalassets/handout"
+                }
+                """);
+
+            if (request.Resource == $"{BaseUrl}/globalassets/handout")
+                return new RestResponse(request)
+                {
+                    StatusCode = HttpStatusCode.OK,
+                    IsSuccessStatusCode = true,
+                    ResponseStatus = ResponseStatus.Completed,
+                    ContentType = "application/pdf",
+                    RawBytes = expectedBytes
+                };
+
+            throw new InvalidOperationException($"Unexpected request: {request.Method} {request.Resource}");
+        });
+        var actions = CreateActions(client, fileManager);
+
+        var output = await actions.DownloadMedia(new DownloadMediaRequest { ContentId = "31" });
+
+        Assert.AreEqual("application/pdf", output.ContentType);
+        Assert.AreEqual("Handout.pdf", output.File.Name);
+        Assert.AreEqual("application/pdf", output.File.ContentType);
+        CollectionAssert.AreEqual(expectedBytes, fileManager.UploadedBytes);
+    }
+
+    [TestMethod]
+    public async Task DownloadMedia_PlainStringMimeTypeWithoutExtension_ExtractsMimeTypeAndAppendsPdfExtension()
+    {
+        var expectedBytes = Encoding.UTF8.GetBytes("%PDF-1.7-plain-string");
+        var fileManager = new FakeFileManagementClient();
+        var client = new ScriptedClient(request =>
+        {
+            if (request.Resource == "/api/episerver/v3.0/contentmanagement/30")
+                return JsonResponse(request, HttpStatusCode.OK, """
+                {
+                  "contentLink": { "id": 30, "guidValue": "guid-30" },
+                  "contentType": ["Media", "GenericMedia"],
+                  "mimeType": "application/pdf",
+                  "name": "SpecSheet",
+                  "url": "/globalassets/specsheet"
+                }
+                """);
+
+            if (request.Resource == $"{BaseUrl}/globalassets/specsheet")
+                return new RestResponse(request)
+                {
+                    StatusCode = HttpStatusCode.OK,
+                    IsSuccessStatusCode = true,
+                    ResponseStatus = ResponseStatus.Completed,
+                    ContentType = "application/octet-stream",
+                    RawBytes = expectedBytes
+                };
+
+            throw new InvalidOperationException($"Unexpected request: {request.Method} {request.Resource}");
+        });
+        var actions = CreateActions(client, fileManager);
+
+        var output = await actions.DownloadMedia(new DownloadMediaRequest { ContentId = "30" });
+
+        Assert.AreEqual("application/pdf", output.ContentType);
+        Assert.AreEqual("SpecSheet.pdf", output.File.Name);
+        Assert.AreEqual("application/pdf", output.File.ContentType);
+        Assert.AreEqual("SpecSheet.pdf", fileManager.UploadedFileName);
+        Assert.AreEqual("application/pdf", fileManager.UploadedContentType);
+        CollectionAssert.AreEqual(expectedBytes, fileManager.UploadedBytes);
+    }
+
     [DataTestMethod]
     [DataRow(null, null, DisplayName = "Both null")]
     [DataRow("", "", DisplayName = "Both empty")]

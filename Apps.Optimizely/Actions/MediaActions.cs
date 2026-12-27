@@ -75,8 +75,9 @@ public class MediaActions(InvocationContext invocationContext, IFileManagementCl
         var content = await ApiClient.GetContentAsync(requestedId, input.Locale);
 
         var mimeToken = content["mimeType"];
-        var cmsMimeType = mimeToken?["value"]?.ToString()
-                          ?? (mimeToken is JValue ? mimeToken.ToString() : null);
+        var cmsMimeType = mimeToken is JObject mimeObject
+            ? mimeObject["value"]?.ToString()
+            : mimeToken is JValue { Value: not null } ? mimeToken.ToString() : null;
 
         if (content["contentType"] is JArray contentTypes &&
             contentTypes.Count > 0 &&
