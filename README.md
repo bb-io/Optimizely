@@ -260,6 +260,19 @@ Use **Discovery complete** and **Incomplete root IDs** to route partial scans fo
 
 **Reference fields** lists all detected paths, even empty or excluded ones. **Followed reference fields** lists paths with resolved links. Check the per-root links before reusing a combined list in **Download content**, which requires each selected reference field to have entries somewhere in that root's tree.
 
+### Images
+
+- **Get content images** lists populated single image references on a page or block and in its nested content areas. Each entry in **Images** includes the owning **Content ID**, **Locale**, **Image field**, **Media ID**, **Media name** and **Image URL**. **Unique media IDs** lists each asset once.
+- **Update content image** assigns an existing image to one **Image field** on an existing language version. Use the owning **Content ID** from discovery, the target **Locale** and the new **Media ID**. It can fill an empty field, skips an already assigned image and checks the saved reference after a change.
+
+#### Localizing images
+
+1. Call **Get content images** with the source ID and locale. Leave **Reference fields** empty to follow all content areas, or select areas such as `mainContentArea` to exclude independently translated blocks. **Maximum reference depth** defaults to 10. Set it to zero for the root alone. Discovery follows shared area links from the master language when omitted by the management API. Unavailable child items are skipped with a warning. Inline HTML images, reference lists and media placed directly in a content area are outside the scope of these actions.
+2. Use **Download media** once per unique media ID, localize the file and use **Upload media** with a **Parent folder ID** to create a separate asset for each target language. On later runs, supply the localized **Media ID** to replace only that file. Overwriting the source media affects every use of it.
+3. After **Upload content** has created the target page and block language versions, call **Update content image** for each matching placement. For example, if a page and a block reuse one source image, assign the same new media ID to the page's `pageImage` and the block's `image` using their respective content IDs.
+
+For independent images per language, mark the image reference properties as `[CultureSpecific]` in the CMS model. Media files themselves are shared in CMS 12. The **Locale** input on a media upload does not create an independent image file for another language.
+
 ### Languages
 
 - **Search languages** lists the languages available in the Optimizely site configuration. This is useful for validating language setup and for debugging localization flows.
